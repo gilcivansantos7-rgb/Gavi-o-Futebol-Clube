@@ -3751,7 +3751,6 @@ function PlayerBadges({ memberId, trainings }: { memberId: string | null, traini
       const playerStats: Record<string, { goals: number, games: number, conceded: number, isGK: boolean, gkGames: number }> = {};
       monthlyTrainings.forEach(t => {
         t.players.forEach(p => {
-          if (contributorIds.has(p.memberId)) return;
           if (!playerStats[p.memberId]) playerStats[p.memberId] = { goals: 0, games: 0, conceded: 0, isGK: false, gkGames: 0 };
           playerStats[p.memberId].goals += p.goals;
           playerStats[p.memberId].games += 1;
