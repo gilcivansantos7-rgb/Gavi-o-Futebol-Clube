@@ -1,4 +1,4 @@
-export type MemberStatus = 'Ativo' | 'Afastado' | 'Desligado';
+export type MemberStatus = 'Ativo' | 'Contribuinte' | 'Afastado' | 'Desligado';
 export type PaymentStatus = 'Pago' | 'Pendente';
 export type PaymentMethod = 'PIX' | 'Cartão' | 'Dinheiro' | 'Cheque';
 export type ExpenseCategory = 'Campo' | 'Equipamento' | 'Staff' | 'Eventos' | 'Outros';

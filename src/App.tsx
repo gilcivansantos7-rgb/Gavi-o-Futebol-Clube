@@ -412,12 +412,13 @@ const Button = ({
   );
 };
 
-const Badge = ({ children, variant = 'neutral', className }: { children: React.ReactNode; variant?: 'neutral' | 'success' | 'danger' | 'warning'; className?: string }) => {
+const Badge = ({ children, variant = 'neutral', className }: { children: React.ReactNode; variant?: 'neutral' | 'success' | 'danger' | 'warning' | 'info'; className?: string }) => {
   const variants = {
     neutral: "bg-slate-700 text-slate-300",
     success: "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20",
     danger: "bg-red-500/10 text-red-500 border border-red-500/20",
-    warning: "bg-amber-500/10 text-amber-500 border border-amber-500/20"
+    warning: "bg-amber-500/10 text-amber-500 border border-amber-500/20",
+    info: "bg-blue-500/10 text-blue-400 border border-blue-500/20"
   };
 
   return (
@@ -853,7 +854,7 @@ export default function App() {
       const currentMonth = now.getMonth();
       const currentYear = now.getFullYear();
       
-      const activeMembers = state.members.filter(m => m.status === 'Ativo');
+      const activeMembers = state.members.filter(m => m.status === 'Ativo' || m.status === 'Contribuinte');
       if (activeMembers.length === 0) return; // Aguarda o carregamento dos membros
 
       const newPayments: Payment[] = [];
@@ -924,7 +925,7 @@ export default function App() {
     const currentYear = now.getFullYear();
     const newPayments: Payment[] = [];
 
-    if (memberData.status === 'Ativo') {
+    if (memberData.status === 'Ativo' || memberData.status === 'Contribuinte') {
       const dueDate = getSecondSaturday(currentMonth, currentYear);
       const paymentId = crypto.randomUUID();
       newPayments.push({
@@ -1254,7 +1255,7 @@ export default function App() {
     const newPayments: Payment[] = [];
     let count = 0;
 
-    state.members.filter(m => m.status === 'Ativo').forEach(member => {
+    state.members.filter(m => m.status === 'Ativo' || m.status === 'Contribuinte').forEach(member => {
       const joinDate = parseISO(member.createdAt);
       const months = eachMonthOfInterval({
         start: startOfMonth(joinDate),
@@ -3750,6 +3751,7 @@ function PlayerBadges({ memberId, trainings }: { memberId: string | null, traini
       const playerStats: Record<string, { goals: number, games: number, conceded: number, isGK: boolean, gkGames: number }> = {};
       monthlyTrainings.forEach(t => {
         t.players.forEach(p => {
+          if (contributorIds.has(p.memberId)) return;
           if (!playerStats[p.memberId]) playerStats[p.memberId] = { goals: 0, games: 0, conceded: 0, isGK: false, gkGames: 0 };
           playerStats[p.memberId].goals += p.goals;
           playerStats[p.memberId].games += 1;
@@ -4191,7 +4193,8 @@ function MembershipCard({ member, associationInfo }: { member: Member; associati
                   <p className="text-[8px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-1">Status</p>
                   <p className={cn(
                     "text-[10px] font-black uppercase",
-                    member.status === 'Ativo' ? "text-emerald-400" : "text-amber-400"
+                    member.status === 'Ativo' ? "text-emerald-400" :
+                    member.status === 'Contribuinte' ? "text-blue-400" : "text-amber-400"
                   )}>{member.status}</p>
                 </div>
               </div>
@@ -4360,6 +4363,7 @@ function MembersView({
               render: (member) => (
                 <Badge variant={
                   member.status === 'Ativo' ? 'success' : 
+                  member.status === 'Contribuinte' ? 'info' :
                   member.status === 'Afastado' ? 'warning' : 'danger'
                 }>
                   {member.status}
@@ -4417,6 +4421,7 @@ function MembersView({
                 </div>
                 <Badge variant={
                   member.status === 'Ativo' ? 'success' : 
+                  member.status === 'Contribuinte' ? 'info' :
                   member.status === 'Afastado' ? 'warning' : 'danger'
                 }>
                   {member.status}
@@ -4686,6 +4691,7 @@ function MembersView({
                         className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                       >
                         <option value="Ativo">Ativo</option>
+                        <option value="Contribuinte">Contribuinte</option>
                         <option value="Afastado">Afastado</option>
                         <option value="Desligado">Desligado</option>
                       </select>
@@ -4832,6 +4838,7 @@ function MembersView({
                           <p className="text-[10px] text-slate-500 font-bold uppercase mb-1">Status do Plano</p>
                           <Badge variant={
                             selectedMember.status === 'Ativo' ? 'success' : 
+                            selectedMember.status === 'Contribuinte' ? 'info' :
                             selectedMember.status === 'Afastado' ? 'warning' : 'danger'
                           }>
                             {selectedMember.status.toUpperCase()}
@@ -4841,41 +4848,45 @@ function MembersView({
                     </div>
 
                     {/* Arena Gavião Stats */}
-                    <div className="space-y-4 md:col-span-2">
-                      <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] border-b border-slate-700 pb-2">Arena Gavião</h4>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                        <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700/50 text-center">
-                          <p className="text-[10px] text-slate-500 font-bold uppercase mb-1">Gols</p>
-                          <p className="text-lg font-black text-white">{getPlayerStats(selectedMember.id).totalGoals}</p>
-                        </div>
-                        <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700/50 text-center">
-                          <p className="text-[10px] text-slate-500 font-bold uppercase mb-1">Assists</p>
-                          <p className="text-lg font-black text-white">{getPlayerStats(selectedMember.id).totalAssists}</p>
-                        </div>
-                        <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700/50 text-center">
-                          <p className="text-[10px] text-slate-500 font-bold uppercase mb-1">Cartões</p>
-                          <div className="flex items-center justify-center gap-2">
-                            <span className="w-3 h-4 bg-yellow-400 rounded-sm" />
-                            <span className="text-sm font-bold text-white">{getPlayerStats(selectedMember.id).totalYellows}</span>
-                            <span className="w-3 h-4 bg-red-500 rounded-sm" />
-                            <span className="text-sm font-bold text-white">{getPlayerStats(selectedMember.id).totalReds}</span>
+                    {selectedMember.status !== 'Contribuinte' && (
+                      <>
+                        <div className="space-y-4 md:col-span-2">
+                          <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] border-b border-slate-700 pb-2">Arena Gavião</h4>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                            <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700/50 text-center">
+                              <p className="text-[10px] text-slate-500 font-bold uppercase mb-1">Gols</p>
+                              <p className="text-lg font-black text-white">{getPlayerStats(selectedMember.id).totalGoals}</p>
+                            </div>
+                            <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700/50 text-center">
+                              <p className="text-[10px] text-slate-500 font-bold uppercase mb-1">Assists</p>
+                              <p className="text-lg font-black text-white">{getPlayerStats(selectedMember.id).totalAssists}</p>
+                            </div>
+                            <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700/50 text-center">
+                              <p className="text-[10px] text-slate-500 font-bold uppercase mb-1">Cartões</p>
+                              <div className="flex items-center justify-center gap-2">
+                                <span className="w-3 h-4 bg-yellow-400 rounded-sm" />
+                                <span className="text-sm font-bold text-white">{getPlayerStats(selectedMember.id).totalYellows}</span>
+                                <span className="w-3 h-4 bg-red-500 rounded-sm" />
+                                <span className="text-sm font-bold text-white">{getPlayerStats(selectedMember.id).totalReds}</span>
+                              </div>
+                            </div>
+                            <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700/50 text-center">
+                              <p className="text-[10px] text-slate-500 font-bold uppercase mb-1">Dívida Arena</p>
+                              <p className="text-lg font-black text-red-400">{formatCurrency(getPlayerStats(selectedMember.id).totalDebt)}</p>
+                            </div>
                           </div>
+                          {getPlayerStats(selectedMember.id).isSuspended && (
+                            <div className="mt-2 p-2 bg-red-500/10 border border-red-500/20 rounded-lg flex items-center justify-center gap-2 text-red-500 font-bold text-xs uppercase tracking-widest">
+                              <UserX size={14} />
+                              Sócio Suspenso para o Próximo Treino
+                            </div>
+                          )}
                         </div>
-                        <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700/50 text-center">
-                          <p className="text-[10px] text-slate-500 font-bold uppercase mb-1">Dívida Arena</p>
-                          <p className="text-lg font-black text-red-400">{formatCurrency(getPlayerStats(selectedMember.id).totalDebt)}</p>
-                        </div>
-                      </div>
-                      {getPlayerStats(selectedMember.id).isSuspended && (
-                        <div className="mt-2 p-2 bg-red-500/10 border border-red-500/20 rounded-lg flex items-center justify-center gap-2 text-red-500 font-bold text-xs uppercase tracking-widest">
-                          <UserX size={14} />
-                          Sócio Suspenso para o Próximo Treino
-                        </div>
-                      )}
-                    </div>
 
-                    {/* Badge History */}
-                    <PlayerBadges memberId={selectedMember.id} trainings={trainings} />
+                        {/* Badge History */}
+                        <PlayerBadges memberId={selectedMember.id} trainings={trainings} />
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -5095,7 +5106,7 @@ function RankingView({ members, trainings }: { members: Member[]; trainings: Tra
 
     const stats: Record<string, { goals: number; assists: number; games: number; ga: number }> = {};
 
-    members.forEach(m => {
+    members.filter(m => m.status !== 'Contribuinte').forEach(m => {
       stats[m.id] = { goals: 0, assists: 0, games: 0, ga: 0 };
     });
 
@@ -5326,7 +5337,7 @@ function ConquistasView({ members, trainings }: { members: Member[]; trainings: 
 
     const playerStats: Record<string, { goals: number, games: number, conceded: number, isGK: boolean, gkGames: number }> = {};
 
-    members.forEach(m => {
+    members.filter(m => m.status !== 'Contribuinte').forEach(m => {
       playerStats[m.id] = { goals: 0, games: 0, conceded: 0, isGK: false, gkGames: 0 };
     });
 
@@ -5417,6 +5428,7 @@ function ConquistasView({ members, trainings }: { members: Member[]; trainings: 
     });
 
     const allHistorical: any[] = [];
+    const contributorIds = new Set(members.filter(m => m.status === 'Contribuinte').map(m => m.id));
 
     months.forEach(m => {
       const targetMonth = m.getMonth();
@@ -5432,6 +5444,7 @@ function ConquistasView({ members, trainings }: { members: Member[]; trainings: 
       const playerStats: Record<string, { goals: number, games: number, conceded: number, isGK: boolean, gkGames: number }> = {};
       monthlyTrainings.forEach(t => {
         t.players.forEach(p => {
+          if (contributorIds.has(p.memberId)) return;
           if (!playerStats[p.memberId]) playerStats[p.memberId] = { goals: 0, games: 0, conceded: 0, isGK: false, gkGames: 0 };
           playerStats[p.memberId].goals += p.goals;
           playerStats[p.memberId].games += 1;
@@ -5471,7 +5484,7 @@ function ConquistasView({ members, trainings }: { members: Member[]; trainings: 
     });
 
     return allHistorical.reverse();
-  }, [year, month, trainings]);
+  }, [year, month, trainings, members]);
 
   const artilheirosPodium = badges.filter(b => ['diamante', 'ouro', 'bronze'].includes(b.type)).sort((a, b) => a.position - b.position);
   const paredaoBadge = badges.find(b => b.type === 'paredao');
@@ -6216,8 +6229,8 @@ function ArenaView({
               Suspensões Ativas
             </h4>
             <div className="space-y-3">
-              {members.filter(m => getPlayerStats(m.id).isSuspended).length > 0 ? (
-                members.filter(m => getPlayerStats(m.id).isSuspended).map(m => (
+              {members.filter(m => m.status !== 'Contribuinte' && getPlayerStats(m.id).isSuspended).length > 0 ? (
+                members.filter(m => m.status !== 'Contribuinte' && getPlayerStats(m.id).isSuspended).map(m => (
                   <div key={m.id} className="flex items-center justify-between p-2 bg-red-500/5 border border-red-500/10 rounded-lg">
                     <div className="flex items-center gap-2">
                       <UserX size={14} className="text-red-500" />
@@ -6718,7 +6731,7 @@ function HallOfFameView({
       totalGames: number
     }> = {};
 
-    members.forEach(m => {
+    members.filter(m => m.status !== 'Contribuinte').forEach(m => {
       stats[m.id] = { 
         name: m.name, 
         goals: 0, 
@@ -10227,6 +10240,7 @@ function ReportsView({ state, stats, currentUser, isAdmin }: { state: AppState; 
       });
     } else if (activeReportTab === 'members') {
       const active = state.members.filter(m => m.status === 'Ativo').length;
+      const contributors = state.members.filter(m => m.status === 'Contribuinte').length;
       const away = state.members.filter(m => m.status === 'Afastado').length;
       const off = state.members.filter(m => m.status === 'Desligado').length;
 
@@ -10235,6 +10249,7 @@ function ReportsView({ state, stats, currentUser, isAdmin }: { state: AppState; 
         head: [['Status', 'Quantidade']],
         body: [
           ['Ativos', active.toString()],
+          ['Contribuintes', contributors.toString()],
           ['Afastados', away.toString()],
           ['Desligados', off.toString()],
           ['Total Geral', state.members.length.toString()],
@@ -10545,11 +10560,13 @@ function ReportsView({ state, stats, currentUser, isAdmin }: { state: AppState; 
                           <Pie
                             data={[
                               { name: 'Ativos', value: state.members.filter(m => m.status === 'Ativo').length },
+                              { name: 'Contribuintes', value: state.members.filter(m => m.status === 'Contribuinte').length },
                               { name: 'Afastados', value: state.members.filter(m => m.status === 'Afastado').length },
                               { name: 'Desligados', value: state.members.filter(m => m.status === 'Desligado').length }
                             ]}
                             cx="50%" cy="50%" innerRadius={40} outerRadius={60} paddingAngle={5} dataKey="value"
                           >
+                            <Cell fill="#10b981" />
                             <Cell fill="#3b82f6" />
                             <Cell fill="#f59e0b" />
                             <Cell fill="#ef4444" />
@@ -10699,6 +10716,7 @@ function ReportsView({ state, stats, currentUser, isAdmin }: { state: AppState; 
                           <span className={cn(
                             "px-2 py-1 rounded-full text-[10px] font-black uppercase",
                             member.status === 'Ativo' ? "bg-emerald-100 text-emerald-700" : 
+                            member.status === 'Contribuinte' ? "bg-blue-100 text-blue-700" :
                             member.status === 'Afastado' ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-700"
                           )}>
                             {member.status}
