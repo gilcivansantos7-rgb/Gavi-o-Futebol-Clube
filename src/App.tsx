@@ -186,7 +186,7 @@ function generatePixEMV(pixKey: string, merchantName: string, merchantCity: stri
   return payloadStr + crcHex;
 }
 
-import { AppState, Member, Payment, Expense, OtherIncome, OtherIncomeCategory, MemberStatus, PaymentStatus, PaymentMethod, ExpenseCategory, AssociationInfo, User, UserRole, LoggedUser, Training, MatchPlayer, FinesConfig, OuvidoriaMessage, GalleryPhoto, Notice, NoticeCategory, InventoryCategory, InventoryCondition, InventoryHistory, InventoryItem, AppNotification } from './types';
+import { AppState, Member, Payment, Expense, OtherIncome, OtherIncomeCategory, MemberStatus, PaymentStatus, PaymentMethod, ExpenseCategory, AssociationInfo, User, UserRole, LoggedUser, Training, MatchPlayer, FinesConfig, DefaultFeesConfig, OuvidoriaMessage, GalleryPhoto, Notice, NoticeCategory, InventoryCategory, InventoryCondition, InventoryHistory, InventoryItem, AppNotification } from './types';
 import { cn, getSecondSaturday, formatCurrency, toCamelCase, toSnakeCase, mapMemberFromDB, mapMemberToDB, mapTrainingFromDB, mapTrainingToDB } from './lib/utils';
 import { supabase } from './lib/supabase';
 
@@ -565,6 +565,7 @@ export default function App() {
     otherIncome: [],
     trainings: [],
     finesConfig: { yellowCardValue: 5, redCardValue: 10 },
+    defaultFees: { active: 50, contributor: 25 },
     users: DEFAULT_USERS,
     systemPassword: INITIAL_PASSWORD,
     lastAutomationRun: new Date().toISOString(),
@@ -628,6 +629,10 @@ export default function App() {
         inventory: inventoryData ? toCamelCase(inventoryData) : [],
         users: usersData?.length ? toCamelCase(usersData) : DEFAULT_USERS,
         initialBalance: settingsData?.initial_balance || 0,
+        defaultFees: {
+          active: settingsData?.default_active_fee !== undefined && settingsData?.default_active_fee !== null ? Number(settingsData.default_active_fee) : 50,
+          contributor: settingsData?.default_contributor_fee !== undefined && settingsData?.default_contributor_fee !== null ? Number(settingsData.default_contributor_fee) : 25
+        },
         finesConfig: {
           yellowCardValue: settingsData?.fines_yellow_card_value || 5,
           redCardValue: settingsData?.fines_red_card_value || 10
@@ -1425,6 +1430,91 @@ export default function App() {
     } catch (err: any) {
       console.error(err);
       showFeedback('error', `Erro ao atualizar saldo: ${err.message}`);
+    }
+  };
+
+  const applyMassFeeAdjustment = async (activeFee: number, contributorFee: number) => {
+    try {
+      // 1. Salva os valores padrão em system_settings
+      const { error: settingsError } = await supabase
+        .from('system_settings')
+        .update({
+          default_active_fee: activeFee,
+          default_contributor_fee: contributorFee
+        })
+        .eq('id', 'default');
+      if (settingsError) throw settingsError;
+
+      // 2. Identifica apenas sócios não excluídos de cada categoria elegível
+      // (Afastados, Desligados e excluídos não são afetados)
+      const activeIds = state.members.filter(m => m.status === 'Ativo').map(m => m.id);
+      const contributorIds = state.members.filter(m => m.status === 'Contribuinte').map(m => m.id);
+
+      // 3. Atualiza monthly_fee em lote no cadastro dos sócios
+      if (activeIds.length > 0) {
+        const { error: activeMembersErr } = await supabase
+          .from('members')
+          .update({ monthly_fee: activeFee })
+          .eq('status', 'Ativo')
+          .is('deleted_at', null);
+        if (activeMembersErr) throw activeMembersErr;
+      }
+      if (contributorIds.length > 0) {
+        const { error: contribMembersErr } = await supabase
+          .from('members')
+          .update({ monthly_fee: contributorFee })
+          .eq('status', 'Contribuinte')
+          .is('deleted_at', null);
+        if (contribMembersErr) throw contribMembersErr;
+      }
+
+      // 4. Atualiza SOMENTE mensalidades com status 'Pendente' desses sócios.
+      // Mensalidades com status 'Pago' NUNCA são alteradas.
+      let pendingUpdatedCount = 0;
+      if (activeIds.length > 0) {
+        const { error: activePayErr } = await supabase
+          .from('payments')
+          .update({ amount: activeFee })
+          .eq('status', 'Pendente')
+          .in('member_id', activeIds);
+        if (activePayErr) throw activePayErr;
+        pendingUpdatedCount += state.payments.filter(p => p.status === 'Pendente' && activeIds.includes(p.memberId)).length;
+      }
+      if (contributorIds.length > 0) {
+        const { error: contribPayErr } = await supabase
+          .from('payments')
+          .update({ amount: contributorFee })
+          .eq('status', 'Pendente')
+          .in('member_id', contributorIds);
+        if (contribPayErr) throw contribPayErr;
+        pendingUpdatedCount += state.payments.filter(p => p.status === 'Pendente' && contributorIds.includes(p.memberId)).length;
+      }
+
+      const activeIdSet = new Set(activeIds);
+      const contributorIdSet = new Set(contributorIds);
+
+      setState(prev => ({
+        ...prev,
+        defaultFees: { active: activeFee, contributor: contributorFee },
+        members: prev.members.map(m => {
+          if (m.status === 'Ativo') return { ...m, monthlyFee: activeFee };
+          if (m.status === 'Contribuinte') return { ...m, monthlyFee: contributorFee };
+          return m;
+        }),
+        payments: prev.payments.map(p => {
+          if (p.status !== 'Pendente') return p;
+          if (activeIdSet.has(p.memberId)) return { ...p, amount: activeFee };
+          if (contributorIdSet.has(p.memberId)) return { ...p, amount: contributorFee };
+          return p;
+        })
+      }));
+
+      showFeedback('success', `Reajuste aplicado! (${activeIds.length} ativos, ${contributorIds.length} contribuintes, ${pendingUpdatedCount} pendentes atualizadas)`);
+      return { success: true as const, activeCount: activeIds.length, contributorCount: contributorIds.length, pendingUpdatedCount };
+    } catch (err: any) {
+      console.error('Erro ao aplicar reajuste de mensalidades:', err);
+      showFeedback('error', `Erro ao aplicar reajuste: ${err.message}`);
+      return { success: false as const, error: err.message };
     }
   };
 
@@ -2321,6 +2411,7 @@ export default function App() {
                   onDelete={deleteMember} 
                   isAdmin={isAdmin}
                   associationInfo={state.associationInfo || DEFAULT_ASSOCIATION_INFO}
+                  defaultFees={state.defaultFees || { active: 50, contributor: 25 }}
                   getPlayerStats={getPlayerStats}
                 />
               )}
@@ -2331,6 +2422,7 @@ export default function App() {
                   expenses={state.expenses}
                   otherIncome={state.otherIncome || []}
                   initialBalance={state.initialBalance || 0}
+                  defaultFees={state.defaultFees || { active: 50, contributor: 25 }}
                   stats={stats}
                   onToggleStatus={togglePaymentStatus} 
                   onUpdatePayment={updatePayment}
@@ -2341,6 +2433,7 @@ export default function App() {
                   onUpdateOtherIncome={updateOtherIncome}
                   onDeleteOtherIncome={deleteOtherIncome}
                   onUpdateInitialBalance={updateInitialBalance}
+                  onApplyMassFeeAdjustment={applyMassFeeAdjustment}
                   onRegisterRetroactive={registerRetroactivePayment}
                   onGenerateMassDebts={generateMassDebts}
                   isAdmin={isAdmin}
@@ -4248,6 +4341,7 @@ function MembersView({
   onDelete, 
   isAdmin, 
   associationInfo, 
+  defaultFees = { active: 50, contributor: 25 },
   getPlayerStats 
 }: { 
   members: Member[]; 
@@ -4257,6 +4351,7 @@ function MembersView({
   onDelete: any; 
   isAdmin: boolean; 
   associationInfo: AssociationInfo; 
+  defaultFees?: DefaultFeesConfig;
   getPlayerStats: (id: string) => any 
 }) {
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -4269,6 +4364,8 @@ function MembersView({
   const [showCard, setShowCard] = useState(false);
   const [nameValue, setNameValue] = useState('');
   const [photoBase64, setPhotoBase64] = useState<string | null>(null);
+  const [statusValue, setStatusValue] = useState<MemberStatus>('Ativo');
+  const [monthlyFeeValue, setMonthlyFeeValue] = useState<string>(String(defaultFees.active));
 
   const selectedMember = useMemo(() => 
     members.find(m => m.id === selectedMemberId) || null
@@ -4279,11 +4376,15 @@ function MembersView({
     if (editingMember) {
       setNameValue(editingMember.name);
       setPhotoBase64(editingMember.photo || null);
+      setStatusValue(editingMember.status);
+      setMonthlyFeeValue(String(editingMember.monthlyFee ?? defaultFees.active));
     } else {
       setNameValue('');
       setPhotoBase64(null);
+      setStatusValue('Ativo');
+      setMonthlyFeeValue(String(defaultFees.active));
     }
-  }, [editingMember, isModalOpen]);
+  }, [editingMember, isModalOpen, defaultFees.active, defaultFees.contributor]);
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -4503,8 +4604,8 @@ function MembersView({
                     neighborhood: formData.get('neighborhood') as string || '',
                     city: formData.get('city') as string || '',
                   },
-                  monthlyFee: formData.get('monthlyFee') ? Number(formData.get('monthlyFee')) : 50,
-                  status: formData.get('status') as MemberStatus,
+                  monthlyFee: monthlyFeeValue !== '' ? Number(monthlyFeeValue) : (statusValue === 'Contribuinte' ? defaultFees.contributor : defaultFees.active),
+                  status: statusValue,
                   photo: photoBase64 || undefined,
                   trainingUniformNumber: formData.get('trainingUniformNumber') as string || ''
                 };
@@ -4677,16 +4778,27 @@ function MembersView({
                       <input 
                         name="monthlyFee"
                         type="number"
-                        defaultValue={editingMember?.monthlyFee || 50}
+                        step="0.01"
+                        min="0"
+                        value={monthlyFeeValue}
+                        onChange={(e) => setMonthlyFeeValue(e.target.value)}
                         className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                        placeholder="50"
+                        placeholder={String(defaultFees.active)}
                       />
                     </div>
                     <div className="space-y-1.5">
                       <label className="text-xs font-semibold text-slate-400 uppercase">Status</label>
                       <select 
                         name="status"
-                        defaultValue={editingMember?.status || 'Ativo'}
+                        value={statusValue}
+                        onChange={(e) => {
+                          const nextStatus = e.target.value as MemberStatus;
+                          setStatusValue(nextStatus);
+                          if (!editingMember) {
+                            if (nextStatus === 'Ativo') setMonthlyFeeValue(String(defaultFees.active));
+                            else if (nextStatus === 'Contribuinte') setMonthlyFeeValue(String(defaultFees.contributor));
+                          }
+                        }}
                         className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                       >
                         <option value="Ativo">Ativo</option>
@@ -7211,6 +7323,7 @@ function FinancialView({
   expenses,
   otherIncome,
   initialBalance,
+  defaultFees = { active: 50, contributor: 25 },
   stats,
   onToggleStatus,
   onUpdatePayment,
@@ -7221,6 +7334,7 @@ function FinancialView({
   onUpdateOtherIncome,
   onDeleteOtherIncome,
   onUpdateInitialBalance,
+  onApplyMassFeeAdjustment,
   onRegisterRetroactive,
   onGenerateMassDebts,
   isAdmin,
@@ -7231,6 +7345,7 @@ function FinancialView({
   expenses: Expense[];
   otherIncome: OtherIncome[];
   initialBalance: number;
+  defaultFees?: DefaultFeesConfig;
   stats: any;
   onToggleStatus: (id: string, amount?: number, method?: PaymentMethod) => void;
   onUpdatePayment: (id: string, updates: Partial<Payment>) => void;
@@ -7241,6 +7356,7 @@ function FinancialView({
   onUpdateOtherIncome: (id: string, updates: Partial<OtherIncome>) => void;
   onDeleteOtherIncome: (id: string) => void;
   onUpdateInitialBalance: (val: number) => void;
+  onApplyMassFeeAdjustment: (activeFee: number, contributorFee: number) => Promise<{ success: boolean; activeCount?: number; contributorCount?: number; pendingUpdatedCount?: number; error?: string }>;
   onRegisterRetroactive: (memberId: string, month: number, year: number, amount: number, method: PaymentMethod, date: string, notes?: string, status?: PaymentStatus, origem?: string) => void;
   onGenerateMassDebts: () => void;
   isAdmin: boolean;
@@ -7267,6 +7383,15 @@ function FinancialView({
   const [editingIncome, setEditingIncome] = useState<OtherIncome | null>(null);
   const [isEditIncomeModalOpen, setIsEditIncomeModalOpen] = useState(false);
   const [tempInitialBalance, setTempInitialBalance] = useState(initialBalance.toString());
+  const [tempActiveFee, setTempActiveFee] = useState(defaultFees.active.toString());
+  const [tempContributorFee, setTempContributorFee] = useState(defaultFees.contributor.toString());
+  const [isFeeConfirmOpen, setIsFeeConfirmOpen] = useState(false);
+  const [isApplyingFees, setIsApplyingFees] = useState(false);
+
+  useEffect(() => {
+    setTempActiveFee(defaultFees.active.toString());
+    setTempContributorFee(defaultFees.contributor.toString());
+  }, [defaultFees.active, defaultFees.contributor]);
 
   const filteredPayments = useMemo(() => payments.filter(p => {
     const isSamePeriod = (dateStr: string) => {
@@ -7375,6 +7500,34 @@ function FinancialView({
     onUpdateInitialBalance(0);
     setIsResetConfirmOpen(false);
     setFinancialFeedback({ type: 'success', message: 'Saldo inicial zerado!' });
+  };
+
+  const handleOpenFeeConfirm = (e: React.FormEvent) => {
+    e.preventDefault();
+    const activeVal = parseFloat(tempActiveFee);
+    const contribVal = parseFloat(tempContributorFee);
+    if (isNaN(activeVal) || activeVal < 0 || isNaN(contribVal) || contribVal < 0) {
+      setFinancialFeedback({ type: 'error', message: 'Por favor, insira valores válidos (maiores ou iguais a zero).' });
+      return;
+    }
+    setIsFeeConfirmOpen(true);
+  };
+
+  const handleConfirmMassFeeAdjustment = async () => {
+    const activeVal = parseFloat(tempActiveFee);
+    const contribVal = parseFloat(tempContributorFee);
+    setIsApplyingFees(true);
+    try {
+      const result = await onApplyMassFeeAdjustment(activeVal, contribVal);
+      setIsFeeConfirmOpen(false);
+      if (result.success) {
+        setFinancialFeedback({ type: 'success', message: 'Reajuste de mensalidades aplicado com sucesso!' });
+      } else {
+        setFinancialFeedback({ type: 'error', message: result.error || 'Erro ao aplicar reajuste.' });
+      }
+    } finally {
+      setIsApplyingFees(false);
+    }
   };
 
   const handleExportPDF = () => {
@@ -8033,76 +8186,138 @@ function FinancialView({
       )}
 
       {activeSubTab === 'settings' ? (
-        <Card className="p-8 max-w-md mx-auto">
-          <div className="flex items-center gap-3 mb-6 relative">
-            <div className="p-2 bg-amber-500/20 rounded-lg">
-              <DollarSign className="text-amber-500" size={24} />
-            </div>
-            <div>
-              <h3 className="text-lg font-bold text-white">Configurações Financeiras</h3>
-              <p className="text-xs text-slate-400">Defina o saldo inicial do caixa da associação.</p>
-            </div>
+        <div className="max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+          <Card className="p-8">
+            <div className="flex items-center gap-3 mb-6 relative">
+              <div className="p-2 bg-amber-500/20 rounded-lg">
+                <DollarSign className="text-amber-500" size={24} />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-white">Configurações Financeiras</h3>
+                <p className="text-xs text-slate-400">Defina o saldo inicial do caixa da associação.</p>
+              </div>
 
-            {/* Feedback Toast */}
-            <AnimatePresence>
-              {financialFeedback && (
-                <motion.div 
-                  initial={{ opacity: 0, x: 20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 20 }}
-                  className={cn(
-                    "absolute right-0 top-0 px-4 py-2 rounded-lg text-sm font-bold shadow-lg flex items-center gap-2 z-50",
-                    financialFeedback.type === 'success' ? "bg-emerald-500 text-white" : "bg-red-500 text-white"
-                  )}
-                >
-                  {financialFeedback.type === 'success' ? <CheckCircle size={16} /> : <AlertTriangle size={16} />}
-                  {financialFeedback.message}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          <form onSubmit={handleSaveInitialBalance} className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-400 uppercase tracking-widest">Saldo Inicial em Caixa (R$)</label>
-              <input 
-                type="number"
-                step="0.01"
-                value={tempInitialBalance}
-                onChange={(e) => setTempInitialBalance(e.target.value)}
-                placeholder="0,00"
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all"
-              />
-            </div>
-            <div className="pt-2 flex gap-3">
-              {isAdmin && (
-                <>
-                  <Button 
-                    type="button" 
-                    variant="ghost" 
-                    className="flex-1"
-                    onClick={() => setIsResetConfirmOpen(true)}
+              {/* Feedback Toast */}
+              <AnimatePresence>
+                {financialFeedback && (
+                  <motion.div 
+                    initial={{ opacity: 0, x: 20 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: 20 }}
+                    className={cn(
+                      "fixed bottom-6 right-6 px-4 py-3 rounded-lg text-sm font-bold shadow-lg flex items-center gap-2 z-[70]",
+                      financialFeedback.type === 'success' ? "bg-emerald-500 text-white" : "bg-red-500 text-white"
+                    )}
                   >
-                    Resetar
-                  </Button>
-                  <Button type="submit" className="flex-1">Salvar Saldo</Button>
-                </>
-              )}
-              {!isAdmin && (
-                <div className="w-full text-center p-3 bg-blue-500/5 border border-blue-500/10 rounded-xl">
-                   <p className="text-xs text-blue-400 font-bold uppercase tracking-widest">Acesso Somente Leitura</p>
-                </div>
-              )}
+                    {financialFeedback.type === 'success' ? <CheckCircle size={16} /> : <AlertTriangle size={16} />}
+                    {financialFeedback.message}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
-          </form>
 
-          <div className="mt-8 p-4 bg-blue-500/10 border border-blue-500/20 rounded-xl flex gap-3">
-            <AlertTriangle className="text-blue-500 shrink-0" size={20} />
-            <p className="text-[11px] text-blue-200/70 leading-relaxed">
-              O <strong>Saldo Inicial</strong> representa o dinheiro que a associação já possuía em caixa antes do início dos registros neste sistema. O Saldo Atual será calculado somando este valor a todas as mensalidades pagas e subtraindo todas as despesas registradas.
-            </p>
-          </div>
-        </Card>
+            <form onSubmit={handleSaveInitialBalance} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-400 uppercase tracking-widest">Saldo Inicial em Caixa (R$)</label>
+                <input 
+                  type="number"
+                  step="0.01"
+                  value={tempInitialBalance}
+                  onChange={(e) => setTempInitialBalance(e.target.value)}
+                  placeholder="0,00"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all"
+                />
+              </div>
+              <div className="pt-2 flex gap-3">
+                {isAdmin && (
+                  <>
+                    <Button 
+                      type="button" 
+                      variant="ghost" 
+                      className="flex-1"
+                      onClick={() => setIsResetConfirmOpen(true)}
+                    >
+                      Resetar
+                    </Button>
+                    <Button type="submit" className="flex-1">Salvar Saldo</Button>
+                  </>
+                )}
+                {!isAdmin && (
+                  <div className="w-full text-center p-3 bg-blue-500/5 border border-blue-500/10 rounded-xl">
+                     <p className="text-xs text-blue-400 font-bold uppercase tracking-widest">Acesso Somente Leitura</p>
+                  </div>
+                )}
+              </div>
+            </form>
+
+            <div className="mt-8 p-4 bg-blue-500/10 border border-blue-500/20 rounded-xl flex gap-3">
+              <AlertTriangle className="text-blue-500 shrink-0" size={20} />
+              <p className="text-[11px] text-blue-200/70 leading-relaxed">
+                O <strong>Saldo Inicial</strong> representa o dinheiro que a associação já possuía em caixa antes do início dos registros neste sistema. O Saldo Atual será calculado somando este valor a todas as mensalidades pagas e subtraindo todas as despesas registradas.
+              </p>
+            </div>
+          </Card>
+
+          <Card className="p-8">
+            <div className="flex items-center gap-3 mb-6">
+              <div className="p-2 bg-blue-500/20 rounded-lg">
+                <Users className="text-blue-400" size={24} />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-white">Valores das Mensalidades</h3>
+                <p className="text-xs text-slate-400">Defina os valores padrão e aplique reajuste em massa.</p>
+              </div>
+            </div>
+
+            <form onSubmit={handleOpenFeeConfirm} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-400 uppercase tracking-widest">Sócio Ativo (R$)</label>
+                <input 
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  disabled={!isAdmin}
+                  value={tempActiveFee}
+                  onChange={(e) => setTempActiveFee(e.target.value)}
+                  placeholder="50,00"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all disabled:opacity-60"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-400 uppercase tracking-widest">Sócio Contribuinte (R$)</label>
+                <input 
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  disabled={!isAdmin}
+                  value={tempContributorFee}
+                  onChange={(e) => setTempContributorFee(e.target.value)}
+                  placeholder="25,00"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all disabled:opacity-60"
+                />
+              </div>
+              <div className="pt-2">
+                {isAdmin ? (
+                  <Button type="submit" className="w-full">
+                    <CheckCircle size={18} />
+                    Salvar e Aplicar Reajuste
+                  </Button>
+                ) : (
+                  <div className="w-full text-center p-3 bg-blue-500/5 border border-blue-500/10 rounded-xl">
+                    <p className="text-xs text-blue-400 font-bold uppercase tracking-widest">Acesso Somente Leitura</p>
+                  </div>
+                )}
+              </div>
+            </form>
+
+            <div className="mt-8 p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-xl flex gap-3">
+              <ShieldCheck className="text-emerald-500 shrink-0" size={20} />
+              <p className="text-[11px] text-emerald-200/80 leading-relaxed">
+                O reajuste atualiza o cadastro e as mensalidades <strong>Pendentes</strong> apenas de sócios <strong>Ativos</strong> e <strong>Contribuintes</strong>. Mensalidades já <strong>Pagas</strong> e sócios <strong>Afastados/Desligados</strong> nunca são alterados.
+              </p>
+            </div>
+          </Card>
+        </div>
       ) : activeSubTab === 'other' ? (
         <Card>
           <ResponsiveTable<OtherIncome>
@@ -9223,6 +9438,54 @@ function FinancialView({
                   setIsIncomeConfirmOpen(false);
                   setIncomeToDelete(null);
                 }}>Excluir</Button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Modal de Confirmação de Reajuste em Massa */}
+      <AnimatePresence>
+        {isFeeConfirmOpen && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => !isApplyingFees && setIsFeeConfirmOpen(false)}
+              className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="relative w-full max-w-md bg-[#1e293b] rounded-2xl shadow-2xl border border-slate-700 p-6 text-center"
+            >
+              <div className="w-16 h-16 bg-blue-500/10 rounded-full flex items-center justify-center mx-auto mb-4">
+                <DollarSign className="text-blue-400" size={32} />
+              </div>
+              <h3 className="text-xl font-bold text-white mb-2">Aplicar Reajuste de Mensalidades?</h3>
+              <p className="text-slate-400 text-sm mb-4">
+                Tem certeza que deseja atualizar o valor das mensalidades para todos os sócios ativos e contribuintes?
+              </p>
+              <div className="bg-slate-800/70 border border-slate-700 rounded-xl p-4 mb-6 text-left space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">Sócios Ativos ({members.filter(m => m.status === 'Ativo').length})</span>
+                  <span className="text-emerald-400 font-black">{formatCurrency(parseFloat(tempActiveFee) || 0)}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">Sócios Contribuintes ({members.filter(m => m.status === 'Contribuinte').length})</span>
+                  <span className="text-blue-400 font-black">{formatCurrency(parseFloat(tempContributorFee) || 0)}</span>
+                </div>
+                <div className="pt-2 border-t border-slate-700 text-[11px] text-slate-400">
+                  Mensalidades <strong>Pendentes</strong> dessas categorias serão atualizadas. Mensalidades <strong>Pagas</strong> e sócios <strong>Afastados/Desligados</strong> não serão alterados.
+                </div>
+              </div>
+              <div className="flex gap-3">
+                <Button variant="secondary" className="flex-1" disabled={isApplyingFees} onClick={() => setIsFeeConfirmOpen(false)}>Cancelar</Button>
+                <Button variant="primary" className="flex-1" disabled={isApplyingFees} onClick={handleConfirmMassFeeAdjustment}>
+                  {isApplyingFees ? 'Aplicando...' : 'Confirmar Reajuste'}
+                </Button>
               </div>
             </motion.div>
           </div>

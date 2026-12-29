@@ -146,6 +146,11 @@ export interface FinesConfig {
   redCardValue: number;
 }
 
+export interface DefaultFeesConfig {
+  active: number;
+  contributor: number;
+}
+
 export interface OuvidoriaMessage {
   id: number;
   assunto: string;
@@ -211,6 +216,7 @@ export interface AppState {
   trainings?: Training[];
   notices?: Notice[];
   finesConfig?: FinesConfig;
+  defaultFees?: DefaultFeesConfig;
   users: User[];
   systemPassword?: string;
   lastAutomationRun: string; // ISO string
